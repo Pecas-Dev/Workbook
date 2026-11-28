@@ -26,20 +26,10 @@
     transition: width .35s ease; }
   .edge.r { left: 100%; border-radius: 0 3px 3px 0; box-shadow: 1px 0 2px rgba(0,0,0,.3); }
   .edge.l { right: 100%; border-radius: 3px 0 0 3px; box-shadow: -1px 0 2px rgba(0,0,0,.3); }
-  .pages { position: absolute; inset: 0; overflow: hidden; perspective: 2600px; perspective-origin: 50% 50%;
-    background: var(--paper); border-radius: 2px 5px 5px 2px; touch-action: pan-y pinch-zoom; cursor: grab; }
+  .pages { position: absolute; inset: 0; overflow: hidden; background: var(--paper);
+    border-radius: 2px 5px 5px 2px; touch-action: pan-y pinch-zoom; cursor: grab; }
   .pages.dragging { cursor: grabbing; }
-  .leaf { position: absolute; inset: 0; transform-origin: 0 50%; transform-style: preserve-3d; will-change: transform; }
-  .face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; overflow: hidden; }
-  .face img { width: 100%; height: 100%; display: block; pointer-events: none; -webkit-user-drag: none; }
-  .back { transform: rotateY(180deg); background: linear-gradient(90deg, #e3d8c3, var(--paper) 30%); }
-  /* spine shading on every page */
-  .front::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 5%; z-index: 2; pointer-events: none;
-    background: linear-gradient(90deg, rgba(60,40,10,.20), rgba(60,40,10,.06) 40%, rgba(60,40,10,0)); }
-  .shade { position: absolute; inset: 0; z-index: 3; pointer-events: none; opacity: 0;
-    background: linear-gradient(90deg, rgba(0,0,0,.0), rgba(0,0,0,.45)); }
-  .cast { position: absolute; inset: 0; pointer-events: none; z-index: 50; opacity: 0;
-    background: linear-gradient(90deg, rgba(0,0,0,.45), rgba(0,0,0,.05) 70%, rgba(0,0,0,0)); }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
   .ctrl { height: var(--ctrl-h); display: flex; align-items: center; gap: 18px; }
   .ctrl button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255,255,255,.22);
     background: rgba(255,255,255,.07); color: #f1e8d8; font-size: 22px; line-height: 1; cursor: pointer; }
@@ -55,7 +45,7 @@
   <div class="book" id="book" aria-roledescription="book" aria-label="Beyond Electrification, Design Workbook">
     <div class="edge l" id="edgeL"></div>
     <div class="edge r" id="edgeR"></div>
-    <div class="pages" id="pages"><div class="cast" id="cast"></div></div>
+    <div class="pages" id="pages"><canvas id="cv" role="img" aria-label="Page 1 of 10"></canvas></div>
   </div>
   <div class="ctrl">
     <button id="prev" aria-label="Previous page">&#8249;</button>
@@ -68,87 +58,174 @@ const PAGES = ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAeAB4AAD/2wBDAAQDAwQDA
 (function () {
   const N = PAGES.length;
   const pagesEl = document.getElementById('pages');
-  const castEl = document.getElementById('cast');
+  const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
   const countEl = document.getElementById('count');
   const prevBtn = document.getElementById('prev'), nextBtn = document.getElementById('next');
   const edgeL = document.getElementById('edgeL'), edgeR = document.getElementById('edgeR');
-  const MS = 620, EASE = 'cubic-bezier(.45,.05,.25,1)';
-  let cur = 0, busy = false;
+  const imgs = PAGES.map(s => { const im = new Image(); im.decoding = 'async'; im.src = s; return im; });
+  const PAPER = '#ece3d1';
+  let cur = 0, busy = false, cw = 0, ch = 0;
+  let view = { i: 0, t: 0 };          // page i is being turned; t = 0 flat ... 1 fully turned
 
-  const leaves = PAGES.map((src, i) => {
-    const leaf = document.createElement('div'); leaf.className = 'leaf';
-    const front = document.createElement('div'); front.className = 'face front';
-    const img = new Image(); img.src = src; img.alt = 'Page ' + (i + 1) + ' of ' + N; img.decoding = 'async'; img.draggable = false;
-    const shade = document.createElement('div'); shade.className = 'shade';
-    front.append(img, shade);
-    const back = document.createElement('div'); back.className = 'face back';
-    leaf.append(front, back);
-    pagesEl.appendChild(leaf);
-    return { leaf, shade };
-  });
+  /* ---------- canvas sizing ---------- */
+  function size() {
+    const r = pagesEl.getBoundingClientRect();
+    if (!r.width) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2400 / r.width, 2.5);
+    cw = Math.round(r.width * dpr); ch = Math.round(r.height * dpr);
+    cv.width = cw; cv.height = ch;
+    draw();
+  }
+  new ResizeObserver(size).observe(pagesEl);
+  Promise.all(imgs.map(im => im.decode().catch(() => {}))).then(draw);
 
-  function setAngle(i, a, animate) {
-    const L = leaves[i];
-    const t = animate ? 'transform ' + MS + 'ms ' + EASE : 'none';
-    L.leaf.style.transition = t;
-    L.shade.style.transition = animate ? 'opacity ' + MS + 'ms ' + EASE : 'none';
-    L.leaf.style.transform = 'rotateY(' + (-a) + 'deg)';
-    L.shade.style.opacity = Math.min(1, Math.sin(Math.min(a, 90) * Math.PI / 180)) * 0.9;
+  /* ---------- drawing ---------- */
+  function spine(w) {
+    w = Math.min(w, cw * 0.05); if (w <= 0) return;
+    const g = ctx.createLinearGradient(0, 0, cw * 0.05, 0);
+    g.addColorStop(0, 'rgba(60,40,10,.20)'); g.addColorStop(.4, 'rgba(60,40,10,.06)'); g.addColorStop(1, 'rgba(60,40,10,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, ch);
   }
-  function setCast(a, animate) {
-    castEl.style.transition = animate ? 'opacity ' + MS + 'ms ' + EASE : 'none';
-    castEl.style.opacity = a >= 90 ? 0 : Math.sin(a * Math.PI / 90) * 0.55;
+  function flat(img) {
+    if (!img || !img.complete || !img.naturalWidth) { ctx.fillStyle = PAPER; ctx.fillRect(0, 0, cw, ch); return; }
+    ctx.drawImage(img, 0, 0, cw, ch); spine(cw * 0.05);
   }
+
+  /* The turning page is rolled around a vertical cylinder of radius r whose position c
+     sweeps from the right edge to past the spine. Everything beyond the roll lies back over the page.
+     s = distance along the sheet from the spine; every strip of the sheet is projected with a little perspective. */
+  function render(i, t) {
+    ctx.clearRect(0, 0, cw, ch);
+    const A = imgs[i], B = imgs[i + 1];
+    if (t <= 0.0005 || !B) { flat(A); return; }
+    if (t >= 0.9995) { flat(B); return; }
+    flat(B);
+    const W = cw, H = ch;
+    if (!A.complete || !A.naturalWidth) return;
+    const k = A.naturalWidth / W, SH = A.naturalHeight;
+    const r = W * (0.075 + 0.06 * Math.sin(Math.PI * t));
+    const c = W - t * (W + Math.PI * r / 2);
+    const D = W * 2.4, cx = W / 2, PI = Math.PI;
+    const TE = 0.82 * PI, sTE = Math.sin(TE), cTE = Math.cos(TE);   // the sheet leaves the roll rising up and away
+    const pos = s => {
+      const u = s - c; let x, z, th, flap = false;
+      if (u <= 0) { x = s; z = 0; th = 0; }
+      else { th = u / r;
+        if (th <= TE) { x = c + r * Math.sin(th); z = r * (1 - Math.cos(th)); }
+        else { const d = u - TE * r; flap = true; th = TE;
+          x = c + r * sTE + d * cTE; z = r * (1 - cTE) + d * sTE; } }
+      const p = 1 / (1 - z / D);
+      return { x: cx + (x - cx) * p, p: p, th: th, flap: flap };
+    };
+    const thMax = (W - c) / r;
+    const xmax = thMax >= PI / 2 ? pos(c + r * PI / 2).x : pos(W).x;
+
+    // 1. shadow thrown by the curl onto the page underneath
+    const fade = Math.max(0, Math.min(1, (1 - t) / 0.15));
+    const a = 0.46 * Math.min(1, (W - c) / (r * 1.4)) * fade;
+    if (a > 0.004) {
+      const sx = xmax - r * 0.5, ex = xmax + r * 2.8;
+      const g = ctx.createLinearGradient(sx, 0, ex, 0);
+      g.addColorStop(0, 'rgba(20,12,0,' + a + ')');
+      g.addColorStop(.3, 'rgba(20,12,0,' + a * 0.5 + ')');
+      g.addColorStop(1, 'rgba(20,12,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(sx, 0, ex - sx, H);
+    }
+
+    // 2. the part of the page that is still flat
+    if (c > 0) {
+      ctx.drawImage(A, 0, 0, c * k, SH, 0, 0, c, H);
+      spine(c);
+    }
+
+    // 3. shadow of the folded-over back on the flat front
+    if (thMax > TE) {
+      const xt = pos(W).x;
+      if (xt < c && xt > -r * 1.5) {
+        const e0 = xt - r * 1.9;
+        const g = ctx.createLinearGradient(xt, 0, e0, 0);
+        g.addColorStop(0, 'rgba(20,12,0,.42)'); g.addColorStop(.4, 'rgba(20,12,0,.16)'); g.addColorStop(1, 'rgba(20,12,0,0)');
+        ctx.fillStyle = g; ctx.fillRect(Math.max(0, e0), 0, Math.min(xt, c) - Math.max(0, e0), H);
+      }
+    }
+
+    // 4. the rolled part, strip by strip, front to back
+    const ds = Math.max(2, W / 500);
+    const L = [-0.42, 0.91];
+    let p0 = pos(Math.max(0, c));
+    for (let s = Math.max(0, c); s < W; s += ds) {
+      const s2 = Math.min(W, s + ds);
+      const p1 = pos(s2);
+      const x0 = Math.min(p0.x, p1.x), dx = Math.abs(p1.x - p0.x);
+      const th = (p0.th + p1.th) / 2, pm = (p0.p + p1.p) / 2, flap = p1.flap;
+      const prev = p0; p0 = p1;
+      if (dx < 0.02 || x0 > W || x0 + dx < 0) continue;
+      const hh = H * pm, y = (H - hh) / 2;
+      const front = th < PI / 2 && !flap;
+      if (front) {
+        ctx.drawImage(A, s * k, 0, (s2 - s) * k, SH, x0 - 0.5, y, dx + 1, hh);
+      } else {
+        ctx.fillStyle = PAPER; ctx.fillRect(x0 - 0.5, y, dx + 1, hh);
+        ctx.globalAlpha = 0.07;
+        ctx.drawImage(A, s * k, 0, (s2 - s) * k, SH, x0 - 0.5, y, dx + 1, hh);
+        ctx.globalAlpha = 1;
+      }
+      // light from the upper left: the bend darkens where it turns away, brightens on top
+      let nx, ny;
+      if (flap) { nx = sTE; ny = -cTE; }
+      else if (front) { nx = -Math.sin(th); ny = Math.cos(th); }
+      else { nx = Math.sin(th); ny = -Math.cos(th); }
+      const lam = Math.max(0, nx * L[0] + ny * L[1]) / 0.91;
+      let dark = 1 - (0.46 + 0.54 * lam);
+      if (flap) { const df = Math.min(1, (s - c - TE * r) / Math.max(1, W - c - TE * r)); dark += 0.20 * (1 - df) * (1 - df) - 0.05 * df; }
+      if (dark > 0.004) { ctx.fillStyle = 'rgba(30,18,4,' + dark + ')'; ctx.fillRect(x0 - 0.5, y, dx + 1, hh); }
+      if (flap && s2 >= W - ds * 1.01) { ctx.fillStyle = 'rgba(255,252,244,.55)'; ctx.fillRect(x0 - 1.5, y, 2.5 * Math.max(1, W / 1200), hh); }
+      if (!front && !flap) {
+        const sh = 0.30 * Math.exp(-Math.pow((th - 0.66 * PI) / (0.12 * PI), 2));
+        if (sh > 0.01) { ctx.fillStyle = 'rgba(255,255,255,' + sh + ')'; ctx.fillRect(x0 - 0.5, y, dx + 1, hh); }
+      }
+    }
+  }
+  function draw() { if (cw) render(view.i, view.t); }
+
+  /* ---------- state ---------- */
   function settle() {
-    leaves.forEach((L, i) => {
-      L.leaf.style.transition = 'none';
-      L.leaf.style.transform = i < cur ? 'rotateY(-180deg)' : 'rotateY(0deg)';
-      L.shade.style.transition = 'none'; L.shade.style.opacity = 0;
-      L.leaf.style.zIndex = i < cur ? i + 1 : (N - i) + 1;
-      L.leaf.style.visibility = (i === cur || i === cur + 1 || i === cur - 1) && i >= cur ? 'visible' : 'hidden';
-    });
-    castEl.style.transition = 'none'; castEl.style.opacity = 0;
+    view = { i: cur, t: 0 };
     countEl.textContent = (cur + 1) + ' / ' + N;
+    cv.setAttribute('aria-label', 'Page ' + (cur + 1) + ' of ' + N);
     prevBtn.disabled = cur === 0; nextBtn.disabled = cur === N - 1;
     const unit = Math.min(8, 80 / N);
     edgeR.style.width = ((N - 1 - cur) * unit * 0.8) + 'px';
     edgeL.style.width = (cur * unit * 0.8) + 'px';
+    draw();
   }
-  function prepare(i, forward) {
-    // animating leaf above everything; the page beneath it gets the cast shadow
-    const L = leaves[i];
-    L.leaf.style.visibility = 'visible'; L.leaf.style.zIndex = 100;
-    if (leaves[i + 1]) leaves[i + 1].leaf.style.visibility = 'visible';
+  const ease = k => 0.5 - 0.5 * Math.cos(Math.PI * k);
+  function animate(i, from, to, dur, done) {
+    busy = true; const t0 = performance.now();
+    (function step(now) {
+      const k = Math.min(1, (now - t0) / dur);
+      view = { i: i, t: from + (to - from) * ease(k) }; draw();
+      if (k < 1) requestAnimationFrame(step); else { busy = false; done && done(); }
+    })(t0);
   }
   function turn(forward) {
     if (busy) return;
     if (forward && cur >= N - 1) return;
     if (!forward && cur <= 0) return;
-    busy = true;
     const i = forward ? cur : cur - 1;
-    prepare(i, forward);
-    const from = forward ? 0 : 180, to = forward ? 180 : 0;
-    setAngle(i, from, false); setCast(from === 0 ? 0 : 180, false);
-    void pagesEl.offsetWidth;
-    setAngle(i, to, true);
-    // shadow rises and falls through the turn
-    castEl.style.transition = 'none'; castEl.style.opacity = 0;
-    requestAnimationFrame(() => {
-      castEl.style.transition = 'opacity ' + (MS * 0.35) + 'ms ease-out'; castEl.style.opacity = .45;
-      setTimeout(() => { castEl.style.transition = 'opacity ' + (MS * 0.6) + 'ms ease-in'; castEl.style.opacity = 0; }, MS * 0.35);
-    });
     cur += forward ? 1 : -1;
     countEl.textContent = (cur + 1) + ' / ' + N;
-    setTimeout(() => { settle(); busy = false; }, MS + 40);
+    animate(i, forward ? 0 : 1, forward ? 1 : 0, 950, settle);
   }
 
-  // ---- drag / swipe: the page follows the finger ----
+  /* ---------- drag / swipe: the curl follows the finger ---------- */
   let st = null;
   const W = () => pagesEl.getBoundingClientRect().width;
+  const SPAN = 1.1;   // finger travel (in page widths) for a complete turn
   pagesEl.addEventListener('pointerdown', e => {
     if (busy || (e.pointerType === 'mouse' && e.button !== 0)) return;
     if (st && st.id !== e.pointerId) { cancelDrag(); return; }   // second finger: pinch, hand over to the browser
-    st = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), drag: false, dir: 0, lastX: e.clientX, lastT: performance.now(), v: 0, type: e.pointerType };
+    st = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), drag: false, dir: 0, lastX: e.clientX, lastT: performance.now(), v: 0, type: e.pointerType, p: 0 };
   });
   pagesEl.addEventListener('pointermove', e => {
     if (!st || e.pointerId !== st.id) return;
@@ -162,39 +239,36 @@ const PAGES = ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAeAB4AAD/2wBDAAQDAwQDA
       st.drag = true; st.dir = dir; st.i = dir === 1 ? cur : cur - 1;
       pagesEl.classList.add('dragging');
       try { pagesEl.setPointerCapture(e.pointerId); } catch (_) {}
-      prepare(st.i, dir === 1);
     }
-    const p = Math.max(0, Math.min(1, Math.abs(dx) / (W() * 0.85)));
-    st.angle = st.dir === 1 ? p * 180 : 180 - p * 180;
-    if ((st.dir === 1 && dx > 0) || (st.dir === -1 && dx < 0)) st.angle = st.dir === 1 ? 0 : 180;
-    setAngle(st.i, st.angle, false); setCast(st.angle, false);
+    let p = (st.dir === 1 ? -dx : dx) / (W() * SPAN);       // 0..1 progress of this turn
+    st.p = Math.max(0, Math.min(1, p));
+    view = { i: st.i, t: st.dir === 1 ? st.p : 1 - st.p }; draw();
   });
+  function finish(s, complete) {
+    const target = complete ? (s.dir === 1 ? 1 : 0) : (s.dir === 1 ? 0 : 1);
+    const from = view.t, dist = Math.abs(target - from);
+    if (complete) cur += s.dir;
+    countEl.textContent = (cur + 1) + ' / ' + N;
+    animate(s.i, from, target, 260 + 560 * dist, settle);
+  }
   function endDrag(e) {
     if (!st || (e && e.pointerId !== st.id)) return;
     const s = st; st = null; pagesEl.classList.remove('dragging');
     if (!s.drag) {
-      // plain click with a mouse: left / right edge of the page turns it
-      if (e && s.type === 'mouse' && performance.now() - s.t < 350 && Math.abs(e.clientX - s.x) < 6) {
+      // a tap on the outer edge of the page turns it
+      if (e && performance.now() - s.t < 350 && Math.abs(e.clientX - s.x) < 8 && Math.abs(e.clientY - s.y) < 8) {
         const r = pagesEl.getBoundingClientRect(), f = (e.clientX - r.left) / r.width;
         if (f > .8) turn(true); else if (f < .2) turn(false);
       }
       return;
     }
-    const progress = s.dir === 1 ? s.angle / 180 : 1 - s.angle / 180;
     const flick = s.dir === 1 ? s.v < -0.45 : s.v > 0.45;
-    const complete = progress > 0.28 || flick;
-    busy = true;
-    const to = complete ? (s.dir === 1 ? 180 : 0) : (s.dir === 1 ? 0 : 180);
-    setAngle(s.i, to, true);
-    castEl.style.transition = 'opacity ' + MS * 0.6 + 'ms ease-in'; castEl.style.opacity = 0;
-    if (complete) cur += s.dir;
-    countEl.textContent = (cur + 1) + ' / ' + N;
-    setTimeout(() => { settle(); busy = false; }, MS + 40);
+    finish(s, s.p > 0.3 || flick);
   }
   function cancelDrag() {
     if (!st) return;
     const s = st; st = null; pagesEl.classList.remove('dragging');
-    if (s.drag) { busy = true; setAngle(s.i, s.dir === 1 ? 0 : 180, true); setTimeout(() => { settle(); busy = false; }, MS + 40); }
+    if (s.drag) finish(s, false);
   }
   pagesEl.addEventListener('pointerup', endDrag);
   pagesEl.addEventListener('pointercancel', cancelDrag);
@@ -208,6 +282,7 @@ const PAGES = ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAeAB4AAD/2wBDAAQDAwQDA
     else if (e.key === 'Home' && cur > 0 && !busy) { cur = 0; settle(); }
     else if (e.key === 'End' && cur < N - 1 && !busy) { cur = N - 1; settle(); }
   });
+  //__DBG__
   settle();
 })();
 </script>
